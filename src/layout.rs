@@ -376,7 +376,8 @@ fn render_value(
       &config.value.postgresql.port.to_string(),
     )
     .replace("${POSTGRES_USER}", &config.value.postgresql.username)
-    .replace("${POSTGRES_PASSWORD}", &config.value.postgresql.password);
+    .replace("${POSTGRES_PASSWORD}", &config.value.postgresql.password)
+    .replace("${POSTGRES_SSLMODE}", &config.value.postgresql.sslmode);
   if rendered.contains("${RESOURCE_PACK_URL}") {
     let value = definition
       .properties

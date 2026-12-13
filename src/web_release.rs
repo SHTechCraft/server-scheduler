@@ -16,13 +16,18 @@ use tokio::{
 use uuid::Uuid;
 type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
+fn default_postgres_sslmode() -> String {
+  "verify-full".into()
+}
+
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 pub(crate) struct Postgres {
   pub host: String,
   pub port: u16,
   pub username: String,
   pub password: String,
-  pub ssh: Option<crate::postgres_tunnel::Spec>,
+  #[serde(default = "default_postgres_sslmode")]
+  pub sslmode: String,
 }
 
 pub(crate) struct Staged {
@@ -291,14 +296,18 @@ pub(crate) async fn send_telemetry(body: &impl Serialize) -> Result<()> {
 }
 
 fn validate_manifest(manifest: &Manifest) -> Result<()> {
-  if !matches!(
-    manifest.postgres.host.as_str(),
-    "127.0.0.1" | "localhost" | "::1"
-  ) {
-    return Err(err("game PostgreSQL requires a trusted loopback tunnel"));
+  let host = manifest.postgres.host.trim();
+  if host.is_empty() || host.contains(['\r', '\n']) {
+    return Err(err("game PostgreSQL host must be a single non-empty line"));
   }
-  if let Some(ssh) = &manifest.postgres.ssh {
-    ssh.validate(&manifest.postgres.host, manifest.postgres.port)?;
+  if manifest.postgres.port == 0 {
+    return Err(err("game PostgreSQL port must be greater than zero"));
+  }
+  let loopback = matches!(host, "127.0.0.1" | "localhost" | "::1");
+  if manifest.postgres.sslmode != "verify-full"
+    && !(loopback && manifest.postgres.sslmode == "disable")
+  {
+    return Err(err("remote game PostgreSQL requires sslmode=verify-full"));
   }
   let version: Vec<_> = manifest.version.split('.').collect();
   if version.len() != 3
@@ -850,7 +859,7 @@ mod tests {
         port: 5432,
         username: "u".into(),
         password: "p".into(),
-        ssh: None,
+        sslmode: "verify-full".into(),
       },
       secret_salt: None,
     };
@@ -871,5 +880,35 @@ mod tests {
     #[cfg(unix)]
     assert_eq!(before.ino(), after.ino());
     assert_eq!(std::fs::read_dir(base).unwrap().count(), 2);
+  }
+
+  #[test]
+  fn manifest_validation_enforces_verify_full_for_remote_postgres() {
+    let manifest_with = |host: &str, sslmode: &str| Manifest {
+      id: Uuid::nil(),
+      version: "1.2.3".into(),
+      configs: BTreeMap::from([
+        ("cores.json".into(), serde_json::json!({})),
+        ("plugins.json".into(), serde_json::json!({})),
+        ("mods.json".into(), serde_json::json!({})),
+        ("worlds.json".into(), serde_json::json!({})),
+        ("servers/Proxy.json".into(), serde_json::json!({})),
+        ("servers/Lobby.json".into(), serde_json::json!({})),
+      ]),
+      objects: BTreeMap::new(),
+      postgres: Postgres {
+        host: host.into(),
+        port: 10864,
+        username: "u".into(),
+        password: "p".into(),
+        sslmode: sslmode.into(),
+      },
+      secret_salt: None,
+    };
+    assert!(validate_manifest(&manifest_with("pg.example.com", "verify-full")).is_ok());
+    assert!(validate_manifest(&manifest_with("127.0.0.1", "disable")).is_ok());
+    assert!(validate_manifest(&manifest_with("127.0.0.1", "verify-full")).is_ok());
+    assert!(validate_manifest(&manifest_with("pg.example.com", "disable")).is_err());
+    assert!(validate_manifest(&manifest_with("pg.example.com", "require")).is_err());
   }
 }

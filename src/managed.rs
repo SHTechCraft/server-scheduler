@@ -228,7 +228,8 @@ fn generated_config(
     "bridge": old.map(|c| json!(c.value.bridge)).unwrap_or_else(|| json!({"token":Uuid::new_v4().simple().to_string()})),
     "ports": old.map(|c| json!(c.value.ports)).unwrap_or_else(|| json!({"velocity":25565,"start":50001,"end":65535})),
     "postgresql": {"mode":"managed","environment":"production","home":"","host":staged.postgres.host,
-      "port":staged.postgres.port,"username":staged.postgres.username,"password":staged.postgres.password},
+      "port":staged.postgres.port,"username":staged.postgres.username,"password":staged.postgres.password,
+      "sslmode":staged.postgres.sslmode},
     "java": {"21_home":java21,"25_home":java25},
     "paths": {"manifests":source,"files":source.join("files"),"servers":source.join("servers"),
       "cores":cache.join("cores"),"plugins":cache.join("plugins"),"mods":cache.join("mods"),"worlds":cache.join("worlds"),
@@ -272,8 +273,7 @@ async fn apply_release(
     version: staged.version.clone(),
   };
   status.revision = Some(staged.id.to_string());
-  let mut value = generated_config(root, &staged, old.as_ref())?;
-  value.postgresql.ssh = staged.postgres.ssh.clone();
+  let value = generated_config(root, &staged, old.as_ref())?;
   let bytes = serde_json::to_vec(&value)?;
   let salt = staged.secret_salt.as_deref().map(str::as_bytes);
   if running
@@ -291,12 +291,7 @@ async fn apply_release(
 
   // Build in a release-specific cache. The running daemon continues to use its old cache.
   let prepare = value.paths.resources.join("prepare-config.json");
-  let public_prepare = if value.postgresql.ssh.take().is_some() {
-    Some(serde_json::to_vec(&value)?)
-  } else {
-    None
-  };
-  write_private(&prepare, public_prepare.as_deref().unwrap_or(&bytes))?;
+  write_private(&prepare, &bytes)?;
   let preparation = async {
     let config = Arc::new(LoadedConfig::load(&prepare).await?);
     let mut source = (*config).clone();

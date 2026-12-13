@@ -326,6 +326,7 @@ ${POSTGRES_HOST}
 ${POSTGRES_PORT}
 ${POSTGRES_USER}
 ${POSTGRES_PASSWORD}
+${POSTGRES_SSLMODE}
 ${RESOURCE_PACK_URL}
 ${RESOURCE_PACK_SHA1}
 ```
@@ -675,7 +676,7 @@ SCHEDULER_WEB_KEY_FILE=/run/credentials/minigames-web.key \
 目前支持 `x86_64-linux` 和 `aarch64-linux`。Nix 用本仓库的 `Cargo.lock` 从 Rust 源码构建 Scheduler，不取游戏仓的 Git LFS 二进制；不要从 Nix store 单独拷走二进制，运行时依赖在同一份 Nix 闭包中。
 包提供 Scheduler 和 Java 21/25，不包含 PostgreSQL 服务端、`psql` 或 `libpq`。`minigames-start`、`minigames-stop`、`minigames-update`、`minigames-check`、`scheduler` 直接调用 Rust，不再调用游戏仓的 `scripts/operator.sh`。
 
-`SHTECHCRAFT_ROOT` 指向可写游戏目录（缺省为当前目录）。保留其中的 `saves/`；配置和资源由 Web 和上游下载，凭据和数据不打入包。Web 配 `SCHEDULER_API_KEY` 和使用游戏机回环端口的 `SCHEDULER_POSTGRES_URL`；游戏机可以直接指定同值的 `SCHEDULER_WEB_KEY`，或者用 `SCHEDULER_WEB_KEY_FILE`（`0600` 文件），不能同时设置。
+`SHTECHCRAFT_ROOT` 指向可写游戏目录（缺省为当前目录）。保留其中的 `saves/`；配置和资源由 Web 和上游下载，凭据和数据不打入包。Web 配 `SCHEDULER_API_KEY` 和游戏机直连数据库的 `SCHEDULER_POSTGRES_URL`（远程连接要求 `sslmode=verify-full`）；游戏机可以直接指定同值的 `SCHEDULER_WEB_KEY`，或者用 `SCHEDULER_WEB_KEY_FILE`（`0600` 文件），不能同时设置。
 
 本仓库的 **Package NixOS** Action 继续为 `x86_64-linux` 手动构建并提供下载制品，不自动部署。下载后，在目标 x86_64 NixOS 上校验并导入闭包：
 
@@ -691,37 +692,7 @@ sudo nix-store --add-root /var/lib/minigames-package/current --realise "$(cat st
 
 托管模式的 Scheduler 每 30 秒使用现有 `SCHEDULER_WEB_URL` 和机器密钥主动上报聚合玩家数、子服状态、更新进度及过滤后的日志；上报失败不影响游戏进程。更新仍只由 `minigames-update` 或游戏内 `/network update` 发起。
 
-### 托管 PostgreSQL：SSH 隧道
+### 托管 PostgreSQL：TLS 直连
 
-Web 端可配置 `SCHEDULER_POSTGRES_SSH_URL`、`SCHEDULER_POSTGRES_SSH_HOST_KEY`、`SCHEDULER_POSTGRES_SSH_PRIVATE_KEY`，经机器接口和数据库连接参数一起下发。参数格式见 Web 的部署说明。`minigames-start` 启动的 Scheduler 在游戏账号下建立 `127.0.0.1:15432` 到远端 `127.0.0.1:10864` 的隧道（本地端口以 `SCHEDULER_POSTGRES_URL` 为准），确认 PostgreSQL 有响应才启动子服。Scheduler 运行时断线自动重连，正常停服后关闭隧道；无需 root。SSH 材料放在私有运行配置、不会写入发布资源缓存。
-
-未在 Web 配置 SSH 时，Scheduler 使用已有的回环连接。需要独立维护该连接的宿主机可导入 `nixosModules.postgresTunnel`：
-
-```nix
-{
-  imports = [ inputs.server-scheduler.nixosModules.postgresTunnel ];
-  services.minigames.postgresTunnel = {
-    enable = true;
-    sshHost = "db.example.com";
-    sshPort = 22;
-    sshUser = "minigames-tunnel";
-    identityFile = "/run/secrets/minigames-pg-ssh";
-    knownHostsFile = "/etc/minigames/postgres-known-hosts";
-    localPort = 15432;
-    remotePort = 10864;
-  };
-}
-```
-
-云主机把 PostgreSQL 的 `10864` 只绑定到 `127.0.0.1`，防火墙不对公网开放该端口。
-SSH 专用账户应设 `AllowTcpForwarding local`、`PermitOpen 127.0.0.1:10864`、`MaxSessions 0`，
-只接受专用公钥，不给 shell 或 sudo。将经可信渠道核对的 SSH 主机公钥写入 `known_hosts`：
-默认端口用 `db.example.com`，其它端口用 `[db.example.com]:端口`。
-
-私钥文件只允许 root 读取，用带引号的绝对路径，不用 Nix 路径字面量或 `builtins.readFile`。
-systemd 通过 `LoadCredential` 注入私钥，隧道只监听 `127.0.0.1:15432`，断线自动重连。
-仅在使用这套独立 systemd 模块时，`minigames-stop` 或 `minigames-update` 不会关闭隧道。验证时先看
-`systemctl status minigames-postgres-tunnel`，再验证云 PostgreSQL 连接。
-
-Web 给 Scheduler 提供的 `SCHEDULER_POSTGRES_URL` 使用回环端口，各插件按配置选择库。游戏机不会直连发布数据库。`sslmode=disable` 只用于回环段，跨主机流量仍由 SSH 加密。
+Web 给 Scheduler 下发 `SCHEDULER_POSTGRES_URL` 中的主机、端口、账号、密码和 `sslmode`，各插件按配置选择库。远程数据库连接强制要求 `sslmode=verify-full`（服务端需配置受系统信任根签发的域名证书，并在 `pg_hba.conf` 中对公网连接使用 `hostssl`）；仅本地回环地址允许 `sslmode=disable`。模板渲染阶段可通过 `${POSTGRES_SSLMODE}` 将 SSL 模式注入各插件配置文件。
 

@@ -87,8 +87,8 @@ pub struct PostgresConfig {
   pub port: u16,
   pub username: String,
   pub password: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(crate) ssh: Option<crate::postgres_tunnel::Spec>,
+  #[serde(default = "default_postgres_sslmode")]
+  pub sslmode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,21 +477,15 @@ impl PostgresConfig {
         "PostgreSQL port must be greater than zero".into(),
       ));
     }
-    if let Some(ssh) = &self.ssh {
-      if self.mode != PostgresMode::Managed {
-        return Err(ConfigError::Validation(
-          "PostgreSQL SSH is only supported in managed mode".into(),
-        ));
-      }
-      ssh
-        .validate(&self.host, self.port)
-        .map_err(|error| ConfigError::Validation(error.to_string()))?;
-    }
-    if self.mode == PostgresMode::Local
-      && !matches!(self.host.as_str(), "127.0.0.1" | "localhost" | "::1")
-    {
+    let loopback = matches!(self.host.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if self.mode == PostgresMode::Local && !loopback {
       return Err(ConfigError::Validation(
         "local PostgreSQL mode must use a loopback host".into(),
+      ));
+    }
+    if self.sslmode != "verify-full" && !(loopback && self.sslmode == "disable") {
+      return Err(ConfigError::Validation(
+        "remote PostgreSQL connections require sslmode=\"verify-full\"".into(),
       ));
     }
     validate_environment_name(&self.username).map_err(|_| {
@@ -513,6 +507,10 @@ impl PostgresConfig {
 
 fn default_postgres_environment() -> String {
   "production".into()
+}
+
+fn default_postgres_sslmode() -> String {
+  "verify-full".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

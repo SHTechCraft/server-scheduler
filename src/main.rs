@@ -10,7 +10,6 @@ mod managed;
 mod manager;
 mod network;
 mod oss;
-mod postgres_tunnel;
 mod protocol;
 mod resources;
 mod runtime;
@@ -216,12 +215,6 @@ async fn run_daemon(config: Arc<LoadedConfig>) -> Result<(), Box<dyn std::error:
   let runtime_root = config.resolve(&config.value.paths.runtime);
   clear_runtime_directory(&runtime_root).await?;
   runtime::clear_staging(&runtime_root).await?;
-  let tunnel = match &config.value.postgresql.ssh {
-    Some(ssh) => {
-      Some(postgres_tunnel::Tunnel::start(ssh.clone(), config.value.postgresql.port).await?)
-    }
-    None => None,
-  };
   let manager = InstanceManager::new(config.clone());
   manager.initialize().await?;
   let frpc = network::FrpcService::start(config.clone()).await?;
@@ -252,9 +245,6 @@ async fn run_daemon(config: Arc<LoadedConfig>) -> Result<(), Box<dyn std::error:
   }
   if let Some(frpc) = frpc {
     frpc.stop().await;
-  }
-  if let Some(tunnel) = tunnel {
-    tunnel.stop().await;
   }
   result?;
   Ok(())
@@ -317,12 +307,7 @@ async fn start_background_with_salt(
     let _ = fs::remove_file(&pid_path);
     return Err(error.into());
   }
-  let checks = if config.value.postgresql.ssh.is_some() {
-    200
-  } else {
-    100
-  };
-  for _ in 0..checks {
+  for _ in 0..100 {
     if child.try_wait()?.is_some() {
       let _ = fs::remove_file(&pid_path);
       return Err(
